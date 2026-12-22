@@ -60,10 +60,35 @@ video checks passed. Controlled decoder and AVC-backed Canvas tests covered
 both routes and all three outputs. The installed Windows Edge failed to decode
 the synthetic HEVC clip and recovered on H.264. No new Android run was made.
 
-Before release, recheck a Quark fallback with cancel, retry and the trim cursor,
-and an Edge native conversion on the reviewed build. Confirm output and Home
-cleanup. The earlier device results apply to the earlier assets. Other devices
-and HEVC variants remain unverified.
+**Final feature candidate, 2026-12-22.** The user accepted the targeted
+Android checks for commit `c29174478524da17370296f712cee00e6e48d0c3`
+(tree `87899aef15d7bc9f44262ec856d853a8b6b16ecd`). The clean production
+build (`sourceDirty=false`) has manifest SHA-256
+`ad00600bbf64ffb480a0e5991433e45a4af74127fa3f3f4716be0573a984a94e`.
+Only the build identity changed from the review build. The other 58 files
+were byte-identical, so the review tests and desktop results carry forward.
+Both HTTPS sessions served the same 27 verified files.
+
+Both saved summaries cover Animated WebP at 0–5 s, 15 FPS, 372×480.
+Each reports 75 samples, 75 frames read back and 5,000 ms.
+
+- Quark used HTML video after WebCodecs returned no frames. Low smoothing,
+  two seeks and 74 forward steps were reported, with no timing mismatch.
+  The user also confirmed APNG success without a separate APNG summary.
+- Edge used WebCodecs without fallback and closed all 151 acquired samples.
+- Each WebP summary reports two starts, one cancellation and one completion.
+  These counts do not establish the cancellation point or APNG job history.
+  The user reported no problems or noticeable stalls. The trim cursor reset
+  was covered by automated and controlled desktop checks only. It was not
+  independently confirmed on the phone.
+- Home reported balanced Workers (Quark 8/8, Edge 10/10), zero applicable
+  active resources and zero cleanup errors. The Edge Home paste lacked two
+  final braces. Its visible counters agree with the completed run after URL
+  cleanup, but its heartbeat differs from the summary. These are separate
+  observations without a unique job link.
+
+Other devices and HEVC variants remain unverified. This is a feature
+validation record. The published version remains v0.3.0.
 
 ## Maintenance
 
