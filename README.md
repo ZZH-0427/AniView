@@ -7,7 +7,7 @@ Images, videos and archive entries are processed **locally on your device**.
 [Releases](https://github.com/ZZH-0427/AniView/releases) ·
 [V0.3 release notes](docs/releases/v0.3.0-release-notes.md)
 
-**AniView v0.3.0 is officially released.** This README describes its feature set.
+**AniView v0.3.0 is officially released.** The feature table covers that release.
 See the [v0.3.0 GitHub Release](https://github.com/ZZH-0427/AniView/releases/tag/v0.3.0) for release details.
 The [release preparation record](docs/releases/v0.3.0-release-preparation.md) is
 retained as historical documentation.
@@ -86,6 +86,17 @@ available FPS/resolution preset and GIF, Animated WebP or APNG output. No upscal
 is applied. Output is limited to 150 sampled frames, a 30-second selected interval
 and a 720-pixel long side, with additional workload limits below. Repeated equal
 frames may be merged, so output frame count can differ from the sampling plan.
+
+**Development branch only · HEVC/H.265 input.** The published v0.3.0 site
+supports the H.264 and VP9 inputs above. This branch also accepts some HEVC
+MP4 files (`hvc1` or `hev1`, Main, 8-bit 4:2:0, opaque SDR) for the same
+three animated outputs. AniView tries WebCodecs first. If it cannot start
+decoding or returns no frames, some files with one video track qualify for a
+fallback. AniView then uses the browser's HTML video element and checks
+frame timestamps and Canvas pixels.
+Support depends on the file, browser, device and processing limits. A playable
+video may still fail conversion. The file stays local. See the
+[HEVC validation summary](docs/milestones/hevc-native-input.md).
 
 Cancel releases the active job and permits another attempt. Lists, selected files
 and generated results are temporary memory state: a full page reload returns to
