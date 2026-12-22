@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AniView · HEVC 准备诊断</title>
+  <style>
+    :root { font: 16px/1.6 system-ui, sans-serif; color: #17304c; background: #f4f7fa; }
+    body { max-width: 38rem; margin: auto; padding: 1.5rem 1rem; }
+    header { color: #256557; font-weight: 650; }
+    h1 { margin: .4rem 0; font-size: 1.55rem; }
+    p { margin: .6rem 0 1rem; }
+    button { font: inherit; font-weight: 600; min-height: 48px; padding: .7rem 1.1rem; border: 0; border-radius: .6rem; background: #106756; color: white; }
+    button:disabled { opacity: .55; }
+    #status { font-weight: 600; overflow-wrap: anywhere; }
+    textarea { display: block; box-sizing: border-box; width: 100%; min-height: 12rem; margin: .7rem 0; border: 1px solid #a9bacb; border-radius: .4rem; padding: .75rem; font: 14px/1.5 monospace; }
+    footer { margin-top: 1.25rem; font-size: .85rem; }
+    a { color: #126458; }
+  </style>
+</head>
+<body>
+  <header>AniView · HEVC · prepare-trace-3</header>
+  <h1>检查 HEVC 视频能否启动解码</h1>
+  <p>选择本地测试 MP4。页面会在本机尝试读取首帧并检查像素，随后关闭任务。不会上传视频或启动转换。</p>
+  <input type="file" accept="video/mp4,.mp4" id="file" hidden>
+  <button id="choose">选择 HEVC 视频</button>
+  <button id="cancel" hidden>取消</button>
+  <p id="status" role="status">等待选择视频</p>
+  <section id="report" hidden>
+    <button id="copy">复制诊断 JSON</button>
+    <textarea id="summary" aria-label="诊断 JSON" readonly spellcheck="false"></textarea>
+  </section>
+  <footer><span id="env"></span> · <a href="./third-party-notices.txt">第三方声明</a></footer>
+  <script type="module" src="/main.ts"></script>
+</body>
+</html>
