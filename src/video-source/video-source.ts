@@ -8,6 +8,9 @@ import { PresentationSampler } from './presentation-sampler'
 import { mp4EditedEnd } from './mp4-timeline-guard'
 import {validateSampleGeometry} from './sample-geometry'
 import type {TrackSampleGeometry} from './sample-geometry'
+import { guardHevcSink, watchHevcDecoder } from './hevc-dequeue'
+import { admitHtmlVideo, fallbackTrigger, packetValidator } from './html-admission'
+import type { HtmlAdmission } from './model'
 
 export type RangeReader=(start:number,end:number)=>Promise<Uint8Array>
 export class VideoSource {
@@ -16,6 +19,7 @@ export class VideoSource {
   plan:SamplingPlan|undefined
   private input:Input<CustomSource>|undefined
   private track:InputVideoTrack|undefined
+  private probeIterator:AsyncIterator<VideoSample>|undefined
   private sampler:PresentationSampler<VideoSample>|undefined
   private canvas:OffscreenCanvas|undefined
   private context:OffscreenCanvasRenderingContext2D|undefined
@@ -25,14 +29,72 @@ export class VideoSource {
   private firstQuery=0
   private decodeStarted=0
   private codedArea=0
+  private verifyHevcPacket?: ReturnType<typeof packetValidator>
   private expectedGeometry:TrackSampleGeometry|undefined
   constructor(private readonly read:RangeReader,private readonly size:number,private readonly publish:(metrics:VideoSourceMetrics)=>void=()=>{}){}
   private check(){if(this.closed)throw new VideoInputError('CANCELLED')}
   private phase(phase:SourcePhase){this.metrics.phase=phase;this.publish(this.metrics)}
+  private decoderError(stage:'config-query'|'start'|'decode',error:unknown):never{
+    this.check()
+    if(error instanceof VideoInputError)throw error
+    // Only report a fixed exception class and stage. A native message or stack can contain private data.
+    const name=error instanceof Error&&['TypeError','NotSupportedError','InvalidStateError','EncodingError','DataError','AbortError','OperationError'].includes(error.name)
+      ?error.name:'Error'
+    this.metrics.decoderFailure={stage,name,decoderEventListener:typeof VideoDecoder.prototype?.addEventListener==='function'}
+    throw new VideoInputError(stage==='config-query'?'VIDEO_CONFIG_QUERY_FAILED':stage==='start'?'VIDEO_DECODER_INIT_FAILED':'VIDEO_DECODE_FAILED')
+  }
+  private samples(track:InputVideoTrack,start:number,end?:number):AsyncIterator<VideoSample>{
+    if(this.metrics.capability.codec!=='hevc')return new VideoSampleSink(track).samples(start,end)
+    // The sink initializes asynchronously. Observe its actual output, including
+    // when conversion reopens the track. No backend switch is allowed here.
+    let iterator:ReturnType<VideoSampleSink['samples']>
+    let dispose:ReturnType<typeof watchHevcDecoder>
+    let configured=false
+    try{
+      dispose=watchHevcDecoder(()=>{this.metrics.cleanupErrors++})
+      const sink=new VideoSampleSink(track)
+      if(!this.verifyHevcPacket)throw new VideoInputError('WORKER_FAILED')
+      guardHevcSink(sink,this.verifyHevcPacket,()=>{
+        configured=true
+        this.metrics.capability.decoderInitialized=true
+      })
+      iterator=sink.samples(start,end)
+    }catch(error){dispose?.();return this.decoderError('start',error)}
+    let received=false
+    return {
+      next:async()=>{
+        let result
+        try{result=await iterator.next()}
+        catch(error){
+          dispose?.()
+          const decodeError=error instanceof Error&&['EncodingError','DataError','OperationError'].includes(error.name)
+          return this.decoderError(configured||received||decodeError?'decode':'start',error)
+        }
+        if(result.done)dispose?.()
+        if(result.done&&!received){this.check();throw new VideoInputError('VIDEO_NO_FRAMES')}
+        received=true
+        return result
+      },
+      return:async()=>{try{return await iterator.return()}finally{dispose?.()}},
+    }
+  }
+  private async closeProbe(){
+    const iterator=this.probeIterator
+    this.probeIterator=undefined
+    try{await iterator?.return?.()}catch{this.metrics.cleanupErrors++}
+  }
   private acquire=(sample:VideoSample)=>{
     this.metrics.samplesAcquired++;this.metrics.activeSamples++;this.metrics.peakSamples=Math.max(this.metrics.peakSamples,this.metrics.activeSamples)
     this.metrics.observedSourceSamples++
     this.metrics.observedSourcePixels+=this.codedArea
+    if(this.metrics.capability.codec==='hevc'){
+      if(!Number.isFinite(sample.timestamp)||!Number.isFinite(sample.duration)||sample.duration<=0)
+        throw new VideoInputError('VIDEO_TIMELINE_UNSUPPORTED')
+      // The browser may expose RGB after conversion or opaque hardware frames.
+      // Reject explicit YUV/depth contradictions even after a valid hvcC.
+      if(sample.format&&/^(I422|I444|I420A)|P10|P12|F16/.test(sample.format))
+        throw new VideoInputError('VIDEO_HEVC_UNSUPPORTED')
+    }
     validateSampleColor(sample.colorSpace)
     validateCodedSize(Math.ceil(sample.displayWidth),Math.ceil(sample.displayHeight))
     if(sample.format&&/P10|P12|F16/.test(sample.format))throw new VideoInputError('VIDEO_CODEC_UNSUPPORTED')
@@ -50,10 +112,12 @@ export class VideoSource {
     if(bytes.byteLength!==end-start)throw new VideoInputError('VIDEO_DECODE_FAILED')
     this.metrics.readBytes+=bytes.byteLength;return bytes
   }
-  async open(){
+  async open():Promise<VideoInspection>
+  async open(allowFallback:boolean):Promise<VideoInspection|HtmlAdmission>
+  async open(allowFallback=false){
     const started=performance.now()
     if(!Number.isSafeInteger(this.size)||this.size<1||this.size>VIDEO_INPUT_LIMITS.maxSourceBytes)throw new VideoInputError('VIDEO_SOURCE_LIMIT')
-    this.metrics.capability.apiPresent=typeof VideoDecoder!=='undefined';this.metrics.capability.secureContext=globalThis.isSecureContext
+    this.metrics.capability.apiPresent=typeof VideoDecoder==='function'&&typeof VideoDecoder.isConfigSupported==='function';this.metrics.capability.secureContext=globalThis.isSecureContext
     if(!globalThis.isSecureContext||!this.metrics.capability.apiPresent)throw new VideoInputError('VIDEO_DECODER_UNAVAILABLE')
     this.phase('opening')
     const source=new CustomSource({getSize:()=>this.size,maxCacheSize:VIDEO_INPUT_LIMITS.maxCacheBytes,prefetchProfile:'none',
@@ -70,19 +134,31 @@ export class VideoSource {
     this.metrics.capability.videoTrack=!!track
     if(!track)throw new VideoInputError('NO_VIDEO_TRACK')
     this.track=track
-    const codec=await track.getCodec(),config=await track.getDecoderConfig()
-    this.metrics.capability.codec=codec
-    if(!config)throw new VideoInputError('VIDEO_CONFIG_UNSUPPORTED')
-    gateCodec(container,codec,config.codec,await track.hasHighDynamicRange(),await track.canBeTransparent())
+    const family=await track.getCodec()
+    this.metrics.capability.codec=family
+    const config=await track.getDecoderConfig().catch((error:unknown)=>{
+      if(family==='hevc'&&!(error instanceof VideoInputError))throw new VideoInputError('VIDEO_HEVC_UNSUPPORTED')
+      throw error
+    })
+    if(!config)throw new VideoInputError(family==='hevc'?'VIDEO_HEVC_UNSUPPORTED':'VIDEO_CONFIG_UNSUPPORTED')
     const codedWidth=await track.getCodedWidth(),codedHeight=await track.getCodedHeight()
     validateCodedSize(codedWidth,codedHeight)
+    if(family==='hevc'&&(config.codedWidth!==codedWidth||config.codedHeight!==codedHeight))throw new VideoInputError('VIDEO_HEVC_UNSUPPORTED')
+    const entry=family==='hevc'?await track.getInternalCodecId():undefined
+    const codec=gateCodec(container,family,config,await track.hasHighDynamicRange(),await track.canBeTransparent(),entry)
+    if(codec==='hevc')this.verifyHevcPacket=packetValidator(config)
     this.codedArea=codedWidth*codedHeight
     const matrix=await track.getTransformationMatrix()
     validateVideoMatrix(matrix)
-    const support=await VideoDecoder.isConfigSupported(config)
-    this.metrics.capability.configSupported=!!support.supported
-    if(!support.supported)throw new VideoInputError('VIDEO_CONFIG_UNSUPPORTED')
-    const editedEnd=container==='mp4'?await mp4EditedEnd((a,b)=>this.bytes(a,b),this.size,track.id):undefined
+    this.check()
+    try{
+      const support=await VideoDecoder.isConfigSupported(config)
+      if(typeof support.supported!=='boolean')throw new VideoInputError('VIDEO_CONFIG_QUERY_FAILED')
+      this.metrics.capability.configSupported=support.supported
+    }catch(error){this.decoderError('config-query',error)}
+    const maySwitch=allowFallback&&container==='mp4'&&codec==='hevc'
+    if(!this.metrics.capability.configSupported&&!maySwitch)throw new VideoInputError('VIDEO_CONFIG_UNSUPPORTED')
+    const editedEnd=container==='mp4'?await mp4EditedEnd((a,b)=>this.bytes(a,b),this.size,track.id,codec==='hevc'?String(entry):undefined):undefined
     const end=await track.computeDuration(),resolution=await track.getTimeResolution()
     const firstPacketTimestamp=await track.getFirstTimestamp()
     const geometry={displayWidth:await track.getDisplayWidth(),displayHeight:await track.getDisplayHeight(),
@@ -97,9 +173,12 @@ export class VideoSource {
     const probeStart=performance.now(),probeTime=Math.max(0,firstPacketTimestamp)
     const probeKey=await new EncodedPacketSink(track).getKeyPacket(probeTime,{verifyKeyPackets:true})
     if(!probeKey||probeTime-probeKey.timestamp>VIDEO_INPUT_LIMITS.maxPrerollSeconds)throw new VideoInputError('VIDEO_PREROLL_LIMIT')
-    const iterator=new VideoSampleSink(track).samples(probeTime)
+    this.check()
     let first:VideoSample|undefined
     try{
+      if(!this.metrics.capability.configSupported)throw new VideoInputError('VIDEO_CONFIG_UNSUPPORTED')
+      const iterator=this.samples(track,probeTime)
+      this.probeIterator=iterator
       for(let n=0;n<150;n++){
         const result=await iterator.next()
         if(result.done)throw new VideoInputError('VIDEO_DECODE_FAILED')
@@ -111,7 +190,6 @@ export class VideoSource {
         first.close();this.release();first=undefined
       }
       if(!first)throw new VideoInputError('VIDEO_TIMELINE_UNSUPPORTED')
-      if(first.format&&/P10|P12|F16/.test(first.format))throw new VideoInputError('VIDEO_CODEC_UNSUPPORTED')
       const timeline=normalizeTimeline(first.timestamp,editedEnd===undefined?end:Math.min(end,editedEnd),resolution)
       this.canvas=new OffscreenCanvas(1,1);this.metrics.activeCanvases=1;this.metrics.peakCanvases=1
       const context=this.canvas.getContext('2d',{colorSpace:'srgb',willReadFrequently:true,alpha:false})
@@ -119,17 +197,37 @@ export class VideoSource {
       this.context=context
       try{first.draw(context,0,0,1,1);this.metrics.capability.firstDraw=true}catch{throw new VideoInputError('VIDEO_DRAW_FAILED')}
       this.metrics.activeImageData=1;this.metrics.peakImageData=1
-      try{context.getImageData(0,0,1,1);this.metrics.capability.firstReadback=true}
+      try{
+        if(context.getImageData(0,0,1,1).data.byteLength!==4)throw new VideoInputError('VIDEO_RGBA_FAILED')
+        this.metrics.capability.firstReadback=true
+      }
       catch{throw new VideoInputError('VIDEO_RGBA_FAILED')}finally{this.metrics.activeImageData=0}
-      this.inspection={container,codec:codec as 'avc'|'vp9',codecString:config.codec,codedWidth,codedHeight,
+      this.inspection={container,codec,codecString:config.codec,codedWidth,codedHeight,
         ...geometry,timeResolution:resolution,...timeline,firstPacketTimestamp,
         secureContext:globalThis.isSecureContext,apiPresent:true,configSupported:true,decoderInitialized:true,firstDecoded:true,firstDraw:true,
         nativeMemoryBytes:null,colorPolicy:'SDR8-browser-to-sRGB',alpha:false,audio:'ignored',trackSelection:'primary'}
       this.metrics.probeMs=performance.now()-probeStart
       return this.inspection
+    }catch(error){
+      this.check()
+      const trigger=maySwitch&&fallbackTrigger(error,this.metrics)
+      if(!trigger)throw error
+      await this.closeProbe()
+      this.check()
+      if(this.metrics.cleanupErrors||!this.input||(await this.input.getVideoTracks()).length!==1)throw error
+      const timeline=normalizeTimeline(firstPacketTimestamp,editedEnd===undefined?end:Math.min(end,editedEnd),resolution)
+      const admission=await admitHtmlVideo(track,config,trigger,{
+        container:'mp4',codec:'hevc',codecString:config.codec,codedWidth,codedHeight,
+        ...geometry,timeResolution:resolution,...timeline,firstPacketTimestamp,
+        secureContext:true,apiPresent:true,configSupported:this.metrics.capability.configSupported,
+        decoderInitialized:false,firstDecoded:false,firstDraw:false,
+        nativeMemoryBytes:null,colorPolicy:'SDR8-browser-to-sRGB',alpha:false,audio:'ignored',trackSelection:'primary',
+      },this.size,()=>this.check())
+      this.check()
+      return admission
     }finally{
       if(first){let failed=false;try{first.close()}catch{failed=true}finally{this.release(failed)}}
-      try{await iterator.return()}catch{this.metrics.cleanupErrors++}
+      await this.closeProbe()
     }
   }
   async configure(options:VideoSourceOptions){
@@ -146,7 +244,7 @@ export class VideoSource {
     if(preroll>VIDEO_INPUT_LIMITS.maxPrerollSeconds)throw new VideoInputError('VIDEO_PREROLL_LIMIT')
     this.metrics.prerollSeconds=preroll
     const end=this.inspection.visibleStartTicks/this.inspection.timeResolution+plan.endUs/1e6
-    this.sampler=new PresentationSampler(new VideoSampleSink(this.track).samples(key.timestamp,end),this.inspection.timeResolution,this.acquire,this.release)
+    this.sampler=new PresentationSampler(this.samples(this.track,key.timestamp,end),this.inspection.timeResolution,this.acquire,this.release)
     this.plan=plan;this.evidence=!!options.evidence;this.canvas.width=plan.width;this.canvas.height=plan.height
     this.context.imageSmoothingEnabled=true;this.context.imageSmoothingQuality='high'
     this.metrics.seekPrerollMs+=performance.now()-before;this.decodeStarted=performance.now()
@@ -160,6 +258,12 @@ export class VideoSource {
     this.phase(this.index===0?'preroll':'sampling')
     const timing=frameTime(plan,this.index),before=performance.now()
     const sample=await this.sampler.select(timing.timeUs,info.visibleStartTicks);this.check()
+    // Don't turn a prematurely drained HEVC decoder into a successful frozen animation.
+    if(info.codec==='hevc'){
+      const query=info.visibleStartTicks/info.timeResolution+timing.timeUs/1e6
+      const tolerance=Math.max(1/info.timeResolution,1e-6)
+      if(sample.timestamp>query+tolerance||sample.timestamp+sample.duration<=query-tolerance)throw new VideoInputError('VIDEO_DECODE_FAILED')
+    }
     this.phase('sampling')
     this.metrics.sampleMs+=performance.now()-before;this.metrics.decodeMs=this.metrics.probeMs+this.metrics.sampleMs
     if(this.index===0)this.metrics.seekPrerollMs+=performance.now()-this.decodeStarted
@@ -194,9 +298,10 @@ export class VideoSource {
     if(this.closed)return
     this.closed=true
     this.metrics.stoppedAt=this.metrics.phase
+    await this.closeProbe()
     try{this.input?.dispose()}catch{this.metrics.cleanupErrors++}
     try{await this.sampler?.close()}catch{this.metrics.cleanupErrors++}
-    this.sampler=undefined;this.input=undefined;this.track=undefined
+    this.sampler=undefined;this.input=undefined;this.track=undefined;delete this.verifyHevcPacket
     if(this.canvas){this.canvas.width=0;this.canvas.height=0}
     this.canvas=undefined;this.context=undefined
     this.metrics.activeCanvases=0;this.metrics.ownedRgba=0;this.metrics.awaitingAck=0;this.metrics.activeImageData=0;this.phase('closed')

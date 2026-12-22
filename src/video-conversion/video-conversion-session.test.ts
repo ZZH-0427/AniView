@@ -1,7 +1,7 @@
 import {describe,expect,it,vi} from 'vitest'
 import {VideoConversionSession} from './video-conversion-session'
 import type {VideoRuntime} from './video-conversion-session'
-import {VideoInputError,emptySourceMetrics} from '../video-source/model'
+import {VideoInputError,emptySourceMetrics,VIDEO_INPUT_LIMITS} from '../video-source/model'
 import type {VideoInspection} from '../video-source/model'
 import {createSamplingPlan,validateTargetTiming} from '../video-source/sampling-plan'
 import type {ConversionFormat} from '../conversion/model'
@@ -37,6 +37,30 @@ function setup(){
  return{session,file,options,runtime,inspect,entered,createUrl,revoked}
 }
 describe('video product session ownership and exact estimates',()=>{
+ it('keeps 320 exclusive to HEVC and retains the selected local input through conversion',async()=>{
+  const f=setup()
+  await f.session.select(f.file)
+  f.session.update({longSide:320})
+  expect(f.session.getSnapshot().settings.longSide).toBe(480)
+  vi.mocked(f.runtime.prepare).mockResolvedValueOnce({info:{...info,codec:'hevc'},deflate:true})
+  await f.session.select(f.file)
+  f.session.update({longSide:320})
+  expect(f.session.getSnapshot().settings.longSide).toBe(320)
+  await f.session.start()
+  expect(vi.mocked(f.runtime.convert).mock.calls[0]![0]).toBe(vi.mocked(f.runtime.prepare).mock.calls[1]![0])
+  await f.session.dispose()
+ })
+ it('treats a source-initiated cancellation as recoverable and counts it once',async()=>{
+  const f=setup()
+  await f.session.select(f.file)
+  f.options.error=new VideoInputError('CANCELLED')
+  await f.session.start()
+  expect(f.session.getSnapshot()).toMatchObject({status:'cancelled',error:undefined,diagnostics:{videoAnimationCancellations:1}})
+  f.options.error=undefined
+  await f.session.start()
+  expect(f.session.getSnapshot().status).toBe('success')
+  await f.session.dispose()
+ })
  it('loads metadata and a separate native preview URL, with no output retained',async()=>{
   const f=setup();await f.session.select(f.file)
   expect(f.session.getSnapshot()).toMatchObject({status:'ready',metadata:info,settings:{target:'webp',fps:15,longSide:480},diagnostics:{activeObjectUrls:1,activeVideoSourceWorkers:0}})
@@ -58,7 +82,7 @@ describe('video product session ownership and exact estimates',()=>{
  })
  it('changes APNG30FPS to supported GIF defaults and revokes the previous result',async()=>{
   const f=setup();await f.session.select(f.file);await f.session.start();f.session.update({target:'apng',fps:30});f.session.update({target:'gif'})
-  expect(f.session.getSnapshot()).toMatchObject({settings:{target:'gif',fps:10},result:undefined,diagnostics:{activeObjectUrls:1}})
+  expect(f.session.getSnapshot()).toMatchObject({settings:{target:'gif',fps:10},result:undefined,diagnostics:{activeObjectUrls:1,sampledFrames:0,actualOutputFrames:0}})
   expect(f.revoked).toHaveBeenCalledTimes(1);await f.session.dispose()
  })
  it('does not start a Worker job for invalid trim or a preflight resource rejection',async()=>{
@@ -82,10 +106,53 @@ describe('video product session ownership and exact estimates',()=>{
   expect(f.session.getSnapshot()).toMatchObject({status:'ready',settings:{target:'gif',fps:10,longSide:480,startUs:0,endUs:1000000},result:undefined})
   expect(f.revoked).toHaveBeenCalledTimes(2);await f.session.dispose()
  })
+ it('isolates frame diagnostics when replacement fails before a new source can publish metrics',async()=>{
+  const f=setup()
+  await f.session.select(f.file)
+  const convert=vi.mocked(f.runtime.convert).getMockImplementation()!
+  vi.mocked(f.runtime.convert).mockImplementationOnce(async(file,target,selection,observe)=>{
+   const result=await convert(file,target,selection,observe)
+   observe?.onSourceMetrics?.({...emptySourceMetrics(),observedSourceSamples:25,observedSourcePixels:76800})
+   return result
+  })
+  await f.session.start()
+  expect(f.session.getSnapshot().diagnostics).toMatchObject({sampledFrames:15,actualOutputFrames:15,sourceSamplesObserved:25})
+  vi.mocked(f.runtime.prepare).mockRejectedValueOnce(new VideoInputError('VIDEO_CONTAINER_UNSUPPORTED'))
+  await f.session.select(new File(['invalid'],'other.mp4'))
+  expect(f.session.getSnapshot()).toMatchObject({status:'error',result:undefined,diagnostics:{
+   sampledFrames:0,actualOutputFrames:0,sourceSamplesObserved:0,sourcePixelsObserved:0,peakCanonicalRgba:0,
+   activeObjectUrls:0,cleanupErrors:0,videoAnimationJobsStarted:1,videoAnimationJobsCompleted:1}})
+  await f.session.dispose()
+ })
  it('keeps typed codec failure recoverable with a new source',async()=>{
   const f=setup();f.options.error=new VideoInputError('VIDEO_CODEC_UNSUPPORTED');await f.session.select(f.file)
   expect(f.session.getSnapshot()).toMatchObject({status:'error',error:'VIDEO_CODEC_UNSUPPORTED',previewUrl:undefined})
   f.options.error=undefined;await f.session.select(f.file);expect(f.session.getSnapshot().status).toBe('ready');await f.session.dispose()
+ })
+ it.each(['VIDEO_HEVC_UNSUPPORTED','VIDEO_CONFIG_UNSUPPORTED','VIDEO_CONFIG_QUERY_FAILED','VIDEO_DECODER_INIT_FAILED','VIDEO_NO_FRAMES'] as const)(
+  'never enables conversion or creates a preview on %s and accepts a replacement',async code=>{
+   const f=setup();f.options.error=new VideoInputError(code)
+   await f.session.select(f.file);await f.session.start()
+   expect(f.session.getSnapshot()).toMatchObject({status:'error',error:code,metadata:undefined,preflight:undefined,
+    previewUrl:undefined,result:undefined,diagnostics:{activeVideoSourceWorkers:0,activeObjectUrls:0}})
+   expect(f.createUrl).not.toHaveBeenCalled();expect(f.runtime.convert).not.toHaveBeenCalled()
+   f.options.error=undefined;await f.session.select(new File(['replacement'],'avc.mp4'))
+   expect(f.session.getSnapshot().status).toBe('ready');await f.session.dispose()
+   expect(f.revoked).toHaveBeenCalledTimes(1)
+  })
+ it('reports the deadline even when an aborted decoder resolves late without rejecting',async()=>{
+  vi.useFakeTimers()
+  const f=setup()
+  try{
+   await f.session.select(f.file);f.options.hold=gate()
+   const run=f.session.start();await f.entered.promise
+   await vi.advanceTimersByTimeAsync(VIDEO_INPUT_LIMITS.deadlineMs+1)
+   f.options.hold.resolve();await run
+   expect(f.session.getSnapshot()).toMatchObject({status:'error',error:'VIDEO_JOB_DEADLINE',result:undefined,
+    diagnostics:{activeVideoSourceWorkers:0,activeEncoderWorkers:0,videoAnimationJobsCompleted:0}})
+   expect(f.inspect).not.toHaveBeenCalled()
+  }finally{f.options.hold?.resolve();await f.session.dispose();vi.useRealTimers()}
+  expect(f.revoked).toHaveBeenCalledTimes(1)
  })
  it('rejects wrong output duration rather than presenting encoder estimates as actual metadata',async()=>{
   const f=setup();f.options.badDuration=true;await f.session.select(f.file);await f.session.start()

@@ -6,7 +6,7 @@ import type { FrameEvidence, SamplingPlan, VideoInspection, VideoSourceMetrics, 
 import type { SourceRequest, SourceResponse } from './protocol'
 import workerUrl from './source.worker.ts?worker&url'
 
-type Command={type:'open';size:number}|{type:'configure';options:VideoSourceOptions}|{type:'next'}
+type Command={type:'open';size:number;allowFallback?:boolean}|{type:'configure';options:VideoSourceOptions}|{type:'next'}
 export class VideoSourceAdapter implements AnimationFrameSource {
   private worker!:Worker
   private releaseWorker!:()=>void
@@ -85,7 +85,13 @@ export class VideoSourceAdapter implements AnimationFrameSource {
     void this.close()
   }
   async open(){
-    const response=await this.request({type:'open',size:this.file.size})
+    const info=await this.openOrFallback(false)
+    if('trigger' in info)throw new VideoInputError('WORKER_FAILED')
+    return info
+  }
+  async openOrFallback(allowFallback:boolean){
+    const response=await this.request({type:'open',size:this.file.size,...(allowFallback?{allowFallback}: {})})
+    if(allowFallback&&response.type==='fallback')return response.admission
     if(response.type!=='ready')throw new VideoInputError('WORKER_FAILED')
     this.inspection=response.inspection;return response.inspection
   }

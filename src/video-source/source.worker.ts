@@ -32,7 +32,11 @@ async function handle(request:Extract<SourceRequest,{id:number}>){
   if(closing)throw new VideoInputError('CANCELLED')
   if(request.type==='open'){
     source=new VideoSource(read,request.size,()=>send({type:'phase',metrics:snapshot()}))
-    const inspection=await source.open()
+    const inspection=await source.open(!!request.allowFallback)
+    if('trigger' in inspection){
+      send({id:request.id,type:'fallback',admission:inspection,metrics:snapshot()})
+      return
+    }
     send({id:request.id,type:'ready',inspection,metrics:snapshot()})
   }else if(request.type==='configure'){
     if(!source)throw new VideoInputError('VIDEO_DECODE_FAILED')

@@ -1,8 +1,11 @@
 import { ConversionError } from '../conversion/model'
 import type { CanonicalAnimationMetadata } from '../conversion/model'
+import { supportsHevcInput } from './hevc-config'
+import type { PixelObservation } from './html-pixel-diagnostics'
 
 export type VideoInputCode = 'VIDEO_CONTAINER_UNSUPPORTED' | 'VIDEO_CODEC_UNSUPPORTED' | 'NO_VIDEO_TRACK'
   | 'VIDEO_DECODER_UNAVAILABLE' | 'VIDEO_CONFIG_UNSUPPORTED' | 'VIDEO_DECODE_FAILED'
+  | 'VIDEO_HEVC_UNSUPPORTED' | 'VIDEO_CONFIG_QUERY_FAILED' | 'VIDEO_DECODER_INIT_FAILED' | 'VIDEO_NO_FRAMES'
   | 'VIDEO_TIMELINE_UNSUPPORTED' | 'VIDEO_PREROLL_LIMIT' | 'VIDEO_SOURCE_LIMIT'
   | 'VIDEO_OUTPUT_PLAN_LIMIT' | 'VIDEO_JOB_DEADLINE' | 'VIDEO_DRAW_FAILED' | 'VIDEO_RGBA_FAILED'
   | 'VIDEO_TARGET_TIMING_UNSUPPORTED' | 'CANCELLED' | 'WORKER_FAILED'
@@ -24,7 +27,7 @@ export const VIDEO_INPUT_LIMITS = Object.freeze({
 })
 export type SourcePhase = 'opening' | 'probing' | 'preroll' | 'sampling' | 'drawing' | 'readback' | 'waiting-encoder' | 'closed'
 export interface VideoInspection {
-  container: 'mp4' | 'webm'; codec: 'avc' | 'vp9'; codecString: string
+  container: 'mp4' | 'webm'; codec: 'avc' | 'vp9' | 'hevc'; codecString: string
   codedWidth: number; codedHeight: number; displayWidth: number; displayHeight: number
   squarePixelWidth: number; squarePixelHeight: number; rotation: number; flip: boolean
   timeResolution: number; visibleStartTicks: number; visibleEndTicks: number; durationUs: number
@@ -35,17 +38,35 @@ export interface VideoInspection {
 export interface SamplingPlan extends CanonicalAnimationMetadata {
   startUs: number; endUs: number; fps: number; framePixels: number; durationUs: number
 }
-export interface VideoSourceOptions { startUs: number; endUs: number; fps: number; longSide: 360 | 480 | 720 | 'original'; evidence?: boolean }
+export interface VideoSourceOptions { startUs: number; endUs: number; fps: number; longSide: 320 | 360 | 480 | 720 | 'original'; evidence?: boolean }
+export type FallbackTrigger = 'VIDEO_CONFIG_UNSUPPORTED' | 'VIDEO_DECODER_INIT_FAILED' | 'VIDEO_NO_FRAMES'
+export interface HtmlAdmission {
+  trigger: FallbackTrigger
+  inspection: VideoInspection
+  // Presentation order, in track ticks. Never pass packets or codec data to the DOM adapter.
+  frames: {start: number; end: number; key: boolean}[]
+}
+export const initialBackendMetrics = () => ({
+  decoderBackend: 'webcodecs' as 'webcodecs' | 'htmlvideo',
+  fallbackAttempted: false, fallbackTrigger: null as FallbackTrigger | null,
+  fallbackSucceeded: false, fallbackFailure: null as VideoInputCode | null,
+  actualMediaTime: null as number | null, samplingMismatch: 0, seekTimeout: 0, frameCallbackTimeout: 0,
+  sampledSeeks: 0, forwardSteps: 0, repeatedSourceFrames: 0, maxTimestampErrorUs: 0, maxCanvasMs: 0, maxSeekMs: 0, maxForwardMs: 0,
+  activeVideos: 0, activeVideoUrls: 0, activeFrameCallbacks: 0, activeVideoTimers: 0,
+  pixelProbe: undefined as PixelObservation | undefined,
+})
 export interface FrameEvidence {
   index: number; durationMs: number; requestedUs: number; sourceTimestamp: number
   rgbaHash: number | null; samples: number[]
 }
 export interface VideoSourceMetrics {
+  backend?: ReturnType<typeof initialBackendMetrics>
   decodeMs: number; decoderHeapBytes: number; decoderBackupBytes: number
   phase: SourcePhase; openMs: number; probeMs: number; seekPrerollMs: number; sampleMs: number; drawMs: number; readbackMs: number
   stoppedAt: SourcePhase | null
   capability: {apiPresent:boolean;secureContext:boolean|null;containerReadable:boolean|null;videoTrack:boolean|null;
     codec:string|null;configSupported:boolean|null;decoderInitialized:boolean|null;firstDecoded:boolean;firstDraw:boolean;firstReadback:boolean}
+  decoderFailure?: {stage:'config-query'|'start'|'decode';name:string;decoderEventListener:boolean}
   observedSourceSamples: number; observedSourcePixels: number; observablePrerollSamples: number; prerollSeconds: number
   trackParFallbackSamples: number
   activeSamples: number; peakSamples: number; samplesAcquired: number; samplesClosed: number
@@ -82,11 +103,20 @@ export function validateSampleColor(color:{primaries:string|null;transfer:string
   if(/^(bt2020|smpte43)/.test(color.primaries??'')||/^bt2020/.test(color.matrix??'')
     ||['pq','hlg','smpte2084','arib-std-b67'].includes(color.transfer??''))throw new VideoInputError('VIDEO_CODEC_UNSUPPORTED')
 }
-export function gateCodec(container: string, codec: string | null, codecString: string, hdr: boolean, alpha: boolean) {
+export function gateCodec(container: string, codec: string | null, config: string | VideoDecoderConfig,
+  hdr: boolean, alpha: boolean, entry?: unknown): VideoInspection['codec'] {
   if (container !== 'mp4' && container !== 'webm') throw new VideoInputError('VIDEO_CONTAINER_UNSUPPORTED')
-  if ((container === 'mp4' && codec !== 'avc') || (container === 'webm' && codec !== 'vp9')) throw new VideoInputError('VIDEO_CODEC_UNSUPPORTED')
+  if (codec === 'hevc' && container === 'mp4') {
+    if (hdr || alpha || typeof config === 'string' || !supportsHevcInput(entry, config, VIDEO_INPUT_LIMITS)) {
+      throw new VideoInputError('VIDEO_HEVC_UNSUPPORTED')
+    }
+    return codec
+  }
+  const codecString = typeof config === 'string' ? config : config.codec
   // AVC Baseline/Main/High and VP9 profile 0 are restricted to 8-bit here.
-  const sdr8 = codec === 'avc' ? /^avc[13]\.(42|4d|64)[0-9a-f]{4}$/i.test(codecString)
-    : /^vp09\.00\.\d{2}\.08(?:\.|$)/i.test(codecString)
-  if (!sdr8 || hdr || alpha) throw new VideoInputError('VIDEO_CODEC_UNSUPPORTED')
+  if (!hdr && !alpha) {
+    if (container === 'mp4' && codec === 'avc' && /^avc[13]\.(42|4d|64)[0-9a-f]{4}$/i.test(codecString)) return codec
+    if (container === 'webm' && codec === 'vp9' && /^vp09\.00\.\d{2}\.08(?:\.|$)/i.test(codecString)) return codec
+  }
+  throw new VideoInputError('VIDEO_CODEC_UNSUPPORTED')
 }

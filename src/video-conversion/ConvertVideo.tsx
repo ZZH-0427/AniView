@@ -4,7 +4,7 @@ import {DiagnosticsPanel} from '../components/DiagnosticsPanel'
 import {runtimeDiagnostics} from '../media/runtime-diagnostics'
 import {VIDEO_INPUT_LIMITS} from '../video-source/model'
 import type {VideoInspection} from '../video-source/model'
-import {videoBusy} from './video-conversion-session'
+import {videoBusy,videoPreviewKey} from './video-conversion-session'
 import type {VideoConversionSession,VideoConversionSnapshot} from './video-conversion-session'
 import {normalizedPreviewTime,videoFps,videoTime} from './settings'
 import {videoErrorMessage} from './errors'
@@ -14,26 +14,27 @@ import {useI18n} from '../i18n'
 import {numberText} from '../i18n/messages'
 import type {MessageKey} from '../i18n/messages'
 const label=(target:string)=>target==='webp'?'Animated WebP':target.toUpperCase()
+const codecLabels={avc:'H.264',vp9:'VP9',hevc:'HEVC/H.265'} satisfies Record<VideoInspection['codec'],string>
 const notes={gif:'video.gifNote',webp:'video.webpNote',apng:'video.apngNote'} as const
 const preflightKeys={trim:'errors.trim',duration:'errors.clipDuration',frames:'errors.outputFrames',workload:'errors.outputWorkload',size:'errors.outputSize',apng:'errors.apngUnavailable'} as const satisfies Record<string,MessageKey>
-function NativePreview({url,info,onTime,busy}:{url:string;info:VideoInspection;onTime:(us:number)=>void;busy:boolean}){
+function NativePreview({url,info,onTime,busy,suspended}:{url:string;info:VideoInspection;onTime:(us:number)=>void;busy:boolean;suspended:boolean}){
  const {t}=useI18n()
  const ref=useRef<HTMLVideoElement>(null)
- useEffect(()=>{const video=ref.current;return()=>{if(video){video.pause();video.removeAttribute('src');video.load()}}},[url])
+ useEffect(()=>{const video=ref.current;return()=>{if(video){video.pause();video.removeAttribute('src');video.load()}}},[url,suspended])
  useEffect(()=>{if(busy)ref.current?.pause()},[busy])
  // The visual box uses parsed track geometry, including orientation and PAR.
  const aspect=info.displayWidth/info.displayHeight
  return <div className="video-preview-box" style={{width:`min(100%, 640px, calc(48vh * ${aspect}))`,aspectRatio:String(aspect)}}>
-  <video ref={ref} src={url} controls playsInline muted preload="metadata" data-testid="video-source-preview" aria-label={t('video.preview')}
+  {!suspended&&<video ref={ref} src={url} controls playsInline muted preload="metadata" data-testid="video-source-preview" aria-label={t('video.preview')}
    onPlay={e=>{if(busy)e.currentTarget.pause()}}
-   onTimeUpdate={e=>onTime(normalizedPreviewTime(e.currentTarget.currentTime,e.currentTarget.duration,info))}/></div>
+   onTimeUpdate={e=>onTime(normalizedPreviewTime(e.currentTarget.currentTime,e.currentTarget.duration,info))}/>}</div>
 }
 export default function ConvertVideo({session,snapshot,onBack,onPreview,previewButtonRef}:{session:VideoConversionSession;snapshot:VideoConversionSnapshot;onBack:()=>void;onPreview:()=>void;previewButtonRef?:Ref<HTMLButtonElement>}){
  const {t,locale}=useI18n()
- const [cursor,setCursor]=useState<{url:string|undefined;us:number}>({url:undefined,us:0}),[dragging,setDragging]=useState(false)
+ const [cursor,setCursor]=useState<{key:string|number|undefined;us:number}>({key:undefined,us:0}),[dragging,setDragging]=useState(false)
  const resources=useSyncExternalStore(runtimeDiagnostics.subscribe,runtimeDiagnostics.getSnapshot,runtimeDiagnostics.getSnapshot)
  const {status,metadata,settings,result,progress,preflight,diagnostics}=snapshot,busy=videoBusy(status)
- const current=cursor.url===snapshot.previewUrl?cursor.us:0
+ const previewKey=videoPreviewKey(snapshot),current=cursor.key===previewKey?cursor.us:0
  const errorId=useId(),sourceErrorId=`${errorId}-source`,trimErrorId=`${errorId}-trim`,outputErrorId=`${errorId}-output`
  // Metadata marks completed source admission. Later decoder/encoder failures belong to the job.
  const sourceError=!metadata&&snapshot.error?videoErrorMessage(snapshot.error,locale):undefined
@@ -69,8 +70,9 @@ export default function ConvertVideo({session,snapshot,onBack,onPreview,previewB
    {snapshot.sourceName&&<p className="conversion-filename" title={snapshot.sourceName}>{snapshot.sourceName}</p>}
    {metadata&&<dl className="conversion-metadata"><div><dt>{t('result.duration')}</dt><dd>{numberText(locale,metadata.durationUs/1e6,3)} s</dd></div>
     <div><dt>{t('video.displaySize')}</dt><dd>{metadata.displayWidth} × {metadata.displayHeight}</dd></div><div><dt>{t('video.container')}</dt><dd>{metadata.container.toUpperCase()}</dd></div>
-    <div><dt>{t('result.codec')}</dt><dd>{metadata.codec==='avc'?'H.264':'VP9'}</dd></div></dl>}
-   {metadata&&snapshot.previewUrl&&<NativePreview key={snapshot.previewUrl} url={snapshot.previewUrl} info={metadata} busy={busy} onTime={us=>setCursor({url:snapshot.previewUrl,us})}/>}
+    <div><dt>{t('result.codec')}</dt><dd>{codecLabels[metadata.codec]}</dd></div></dl>}
+   {metadata&&snapshot.previewUrl&&<NativePreview key={previewKey} url={snapshot.previewUrl} info={metadata} busy={busy}
+    suspended={busy&&diagnostics.decoderBackend==='htmlvideo'} onTime={us=>setCursor({key:previewKey,us})}/>}
    {!metadata&&snapshot.sourceName&&!busy&&<button onClick={()=>{void session.retryPrepare()}}>{t('video.prepareAgain')}</button>}
   </section>
   <fieldset className="conversion-card video-trim" disabled={busy||!metadata} aria-invalid={trimError?true:undefined} aria-describedby={trimError?trimErrorId:undefined}><legend>{t('video.trim')}</legend>
@@ -90,7 +92,8 @@ export default function ConvertVideo({session,snapshot,onBack,onPreview,previewB
    <label>{t('video.format')}<select value={settings.target} data-testid="video-target" onChange={e=>{const target=e.currentTarget.value;if(target==='gif'||target==='webp'||target==='apng')session.update({target})}}>
     <option value="gif">GIF</option><option value="webp">Animated WebP</option><option value="apng">APNG</option></select></label>
    <label>{t('video.fps')}<select value={settings.fps} data-testid="video-fps" onChange={e=>session.update({fps:Number(e.currentTarget.value)})}>{videoFps(settings.target).map(fps=><option key={fps} value={fps}>{fps}</option>)}</select></label>
-   <label>{t('video.longSide')}<select value={settings.longSide} data-testid="video-size" onChange={e=>{const value=e.currentTarget.value;session.update({longSide:value==='original'?'original':Number(value) as 360|480|720})}}>
+   <label>{t('video.longSide')}<select value={settings.longSide} data-testid="video-size" onChange={e=>{const value=e.currentTarget.value;session.update({longSide:value==='original'?'original':Number(value) as 320|360|480|720})}}>
+    {metadata?.codec==='hevc'&&<option value="320">320</option>}
     <option value="360">360</option><option value="480">480</option><option value="720">720</option><option value="original">{t('video.original')}</option></select></label>
    <p className="conversion-note">{t(notes[settings.target])} {t('video.aspectNote')}</p>
   </fieldset>
@@ -117,7 +120,7 @@ export default function ConvertVideo({session,snapshot,onBack,onPreview,previewB
   <DiagnosticsPanel title="Video conversion diagnostics"><details className="diagnostics-raw"><summary>Summary JSON</summary><output data-testid="video-conversion-debug">{JSON.stringify({status,jobId:snapshot.jobId,target:settings.target,
    ...diagnostics,activeWorkers:resources.activeWorkers,activeBitmaps:resources.activeBitmaps,activeArchiveSessions:resources.activeArchiveSessions,
    source:metadata?{container:metadata.container,codec:metadata.codec,width:metadata.displayWidth,height:metadata.displayHeight,durationUs:metadata.durationUs}:null,
-   plan:preflight?.ok?preflight.plan:null,estimate:estimate??null,preflightIssue:invalidPreflight?.issue??null,limits:VIDEO_INPUT_LIMITS,error:snapshot.error??null,nativeGpuMemoryBytes:null})}</output></details></DiagnosticsPanel>
+   plan:preflight?.ok?preflight.plan:null,output:result?.metadata??null,estimate:estimate??null,preflightIssue:invalidPreflight?.issue??null,limits:VIDEO_INPUT_LIMITS,error:snapshot.error??null,nativeGpuMemoryBytes:null})}</output></details></DiagnosticsPanel>
   <footer>{t('common.privacy')}</footer>
  </main>
 }

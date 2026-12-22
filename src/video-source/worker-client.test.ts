@@ -96,6 +96,28 @@ it('deadline has a distinct code and closes the source',async()=>{
   const pending=expect(source.open()).rejects.toMatchObject({videoCode:'VIDEO_JOB_DEADLINE'})
   await vi.advanceTimersByTimeAsync(120_001);await pending;await source.close()
 })
+it.each(['cancel','deadline'] as const)('terminates an unresponsive HEVC probe on %s without publishing a late first frame',async reason=>{
+  vi.useFakeTimers()
+  const controller=new AbortController(),source=new VideoSourceAdapter(file,controller.signal)
+  const worker=instances[0]!
+  worker.ignoreOpen=true;worker.ignoreClose=true
+  const pending=expect(source.open()).rejects.toMatchObject({videoCode:reason==='cancel'?'CANCELLED':'VIDEO_JOB_DEADLINE'})
+  worker.metrics.phase='probing'
+  Object.assign(worker.metrics.capability,{codec:'hevc',configSupported:true})
+  worker.emit({type:'phase',metrics:worker.metrics})
+  await vi.advanceTimersByTimeAsync(1)
+  expect(source.metrics.capability).toMatchObject({codec:'hevc',configSupported:true,firstDecoded:false})
+  if(reason==='cancel')controller.abort()
+  else await vi.advanceTimersByTimeAsync(120_000)
+  await pending
+  const late=worker.onmessage
+  await vi.advanceTimersByTimeAsync(1001);await source.close()
+  expect(source.cleanup).toEqual({softClosed:false,hardTerminated:true})
+  expect(worker.terminated).toBe(true)
+  late?.(new MessageEvent('message',{data:{id:1,type:'ready',inspection:{...info,codec:'hevc'},metrics:emptySourceMetrics()}}))
+  expect(source.inspection).toBeUndefined()
+  expect(vi.getTimerCount()).toBe(0)
+})
 it('an already aborted job never creates a worker',()=>{
   const controller=new AbortController();controller.abort()
   expect(()=>new VideoSourceAdapter(file,controller.signal)).toThrow()

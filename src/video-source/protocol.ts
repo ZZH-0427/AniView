@@ -1,7 +1,7 @@
 import type { CanonicalAnimationFrame } from '../conversion/model'
-import type { SamplingPlan, VideoInspection, VideoInputCode, VideoSourceMetrics, VideoSourceOptions } from './model'
+import type { HtmlAdmission, SamplingPlan, VideoInspection, VideoInputCode, VideoSourceMetrics, VideoSourceOptions } from './model'
 export type SourceRequest =
-  | {id:number;type:'open';size:number}
+  | {id:number;type:'open';size:number;allowFallback?:boolean}
   | {id:number;type:'configure';options:VideoSourceOptions}
   | {id:number;type:'next'|'close'}
   | {type:'ack'}
@@ -11,6 +11,7 @@ export type SourceResponse =
   | {type:'read';requestId:number;start:number;end:number}
   | {type:'phase';metrics:VideoSourceMetrics}
   | {id:number;type:'ready';inspection:VideoInspection;metrics:VideoSourceMetrics}
+  | {id:number;type:'fallback';admission:HtmlAdmission;metrics:VideoSourceMetrics}
   | {id:number;type:'configured';plan:SamplingPlan;metrics:VideoSourceMetrics}
   | {id:number;type:'frame';frame:CanonicalAnimationFrame;metrics:VideoSourceMetrics}
   | {id:number;type:'end'|'closed';metrics:VideoSourceMetrics}

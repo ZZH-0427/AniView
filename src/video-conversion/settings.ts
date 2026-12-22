@@ -15,7 +15,7 @@ export function estimateVideo(info:VideoInspection,settings:VideoSettings,deflat
  if(endUs-startUs>VIDEO_INPUT_LIMITS.maxSelectedUs)return{ok:false,issue:'duration',message:'Video clips can be up to 30 seconds. Shorten the selected clip.'}
  if(!videoFps(target).includes(fps))return{ok:false,issue:'timing',message:'Choose a supported FPS for this output format.'}
  let size:{width:number;height:number}
- try{size=outputSize(info.displayWidth,info.displayHeight,longSide)}catch{return{ok:false,issue:'size',message:'The output long side can be up to 720 pixels. Choose 360, 480 or 720.'}}
+ try{size=outputSize(info.displayWidth,info.displayHeight,longSide)}catch{return{ok:false,issue:'size',message:'The output long side can be up to 720 pixels. Choose a smaller size.'}}
  const frameCount=countGrid(startUs,endUs,fps),estimate={...size,durationUs:endUs-startUs,fps,frameCount,framePixels:size.width*size.height*frameCount}
  if(frameCount>VIDEO_INPUT_LIMITS.maxSampledFrames)return{ok:false,estimate,issue:'frames',message:'This conversion would create too many frames. Reduce the clip duration or FPS.'}
  if(estimate.framePixels>VIDEO_INPUT_LIMITS.maxFramePixels)return{ok:false,estimate,issue:'workload',message:'This conversion is too large. Reduce the clip duration, FPS or output size.'}
@@ -35,7 +35,7 @@ export function initialVideoSettings(info:VideoInspection,target:ConversionForma
  }
  return settings
 }
-/** Native preview timelines may expose source offsets; conversion never reads currentTime. */
+/** Preview offsets only. The input element's clock is never the sampling clock. */
 export function normalizedPreviewTime(current:number,nativeDuration:number,info:VideoInspection){
  const origin=info.visibleStartTicks/info.timeResolution,duration=info.durationUs/1e6
  const offset=origin>0&&Number.isFinite(nativeDuration)&&nativeDuration>=origin+duration-.05?origin:0

@@ -2,8 +2,38 @@ import { VideoInputError } from './model'
 type Read=(start:number,end:number)=>Promise<Uint8Array>
 interface Box {type:string;start:number;data:number;end:number}
 const bad=()=>new VideoInputError('VIDEO_TIMELINE_UNSUPPORTED')
-/** Header-only guard for selected-track edit lists; Mediabunny remains the demuxer. */
-export async function mp4EditedEnd(read:Read,size:number,trackId:number):Promise<number|undefined>{
+type Boxes = (start: number, end: number) => Promise<Box[]>
+
+// Mediabunny 1.65 reports one decoder config even when stsd has several
+// entries. Both HEVC paths need the same unambiguous sample description.
+async function checkHevcDescription(parts: Box[], boxes: Boxes, read: Read, entry: string) {
+  const unsupported = () => new VideoInputError('VIDEO_HEVC_UNSUPPORTED')
+  const only = (items: Box[], type: string) => {
+    const matches = items.filter(item => item.type === type)
+    if (matches.length !== 1) throw unsupported()
+    return matches[0]!
+  }
+  let children = parts
+  for (const type of ['mdia', 'minf', 'stbl']) {
+    const box = only(children, type)
+    children = await boxes(box.data, box.end)
+  }
+  const stsd = only(children, 'stsd')
+  if (stsd.end - stsd.data < 8) throw unsupported()
+  const header = await read(stsd.data, stsd.data + 8)
+  if (new DataView(header.buffer, header.byteOffset, 8).getUint32(4) !== 1) throw unsupported()
+  const entries = await boxes(stsd.data + 8, stsd.end)
+  if (entries.length !== 1) throw unsupported()
+  const visual = only(entries, entry)
+  // VisualSampleEntry has 78 bytes of fixed fields before its child boxes.
+  const records = await boxes(visual.data + 78, visual.end)
+  only(records, 'hvcC')
+  if (records.filter(x => x.type === 'colr').length > 1
+    || records.some(x => ['dvcC', 'dvvC', 'mdcv', 'clli'].includes(x.type))) throw unsupported()
+}
+
+/** Selected-track header checks. Mediabunny remains the demuxer. */
+export async function mp4EditedEnd(read:Read,size:number,trackId:number,hevcEntry?:string):Promise<number|undefined>{
   let visited=0
   const boxes=async(start:number,end:number)=>{
     const result:Box[]=[]
@@ -34,6 +64,7 @@ export async function mp4EditedEnd(read:Read,size:number,trackId:number):Promise
     const header=await read(tkhd.data,Math.min(tkhd.end,tkhd.data+32)),h=new DataView(header.buffer,header.byteOffset,header.byteLength)
     const v=h.getUint8(0);if(v>1)throw bad()
     if(h.getUint32(v===1?20:12)!==trackId)continue
+    if(hevcEntry)await checkHevcDescription(parts,boxes,read,hevcEntry)
     const edts=parts.find(x=>x.type==='edts')
     if(!edts)return
     const elst=(await boxes(edts.data,edts.end)).find(x=>x.type==='elst')

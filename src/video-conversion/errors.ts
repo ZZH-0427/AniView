@@ -9,6 +9,10 @@ export function videoProductError(cause:unknown):VideoProductError{return cause 
 export function videoErrorMessage(code:VideoProductError,locale:Locale='en'){switch(code){
  case 'VIDEO_CONTAINER_UNSUPPORTED':case 'SOURCE_UNSUPPORTED':return translate(locale,'errors.videoContainer')
  case 'VIDEO_CODEC_UNSUPPORTED':return translate(locale,'errors.videoCodec')
+ case 'VIDEO_HEVC_UNSUPPORTED':return translate(locale,'errors.hevcProfile')
+ case 'VIDEO_CONFIG_QUERY_FAILED':return translate(locale,'errors.videoQuery')
+ case 'VIDEO_DECODER_INIT_FAILED':return translate(locale,'errors.hevcStart')
+ case 'VIDEO_NO_FRAMES':return translate(locale,'errors.hevcFrames')
  case 'VIDEO_DECODER_UNAVAILABLE':return translate(locale,'errors.videoDecoder')
  case 'VIDEO_CONFIG_UNSUPPORTED':return translate(locale,'errors.videoConfig')
  case 'VIDEO_TIMELINE_UNSUPPORTED':return translate(locale,'errors.videoTimeline')
