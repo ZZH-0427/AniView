@@ -5,12 +5,9 @@ Images, videos and archive entries are processed **locally on your device**.
 
 **[Open AniView](https://zzh-0427.github.io/AniView/)** ·
 [Releases](https://github.com/ZZH-0427/AniView/releases) ·
-[V0.3 release notes](docs/releases/v0.3.0-release-notes.md)
+[V0.4.0 release notes](docs/releases/v0.4.0-release-notes.md)
 
-**AniView v0.3.0 is officially released.** The feature table covers that release.
-See the [v0.3.0 GitHub Release](https://github.com/ZZH-0427/AniView/releases/tag/v0.3.0) for release details.
-The [release preparation record](docs/releases/v0.3.0-release-preparation.md) is
-retained as historical documentation.
+This README describes the **v0.4.0 feature set**.
 
 ## Supported workflows
 
@@ -19,6 +16,7 @@ retained as historical documentation.
 | JPEG/JPG, PNG, static WebP | Static Canvas viewer | Create animation input: generate GIF, Animated WebP or APNG |
 | GIF, Animated WebP, APNG | Application-controlled Canvas animation | Convert to either other animated-image format, or MP4/H.264 |
 | MP4/H.264 | Native source preview, when supported | GIF, Animated WebP or APNG |
+| MP4/HEVC (H.265), subject to browser and file compatibility | Native source preview, when supported | GIF, Animated WebP or APNG |
 | WebM/VP9 profile 0 | Native source preview, when supported | GIF, Animated WebP or APNG |
 | ZIP, including ZipCrypto and WinZIP AES-128/192/256 | Browse supported image entries | Open an entry in the normal viewer/conversion workflow |
 | Single-file RAR4, RAR5, 7z | Bounded, read-only image browsing | Existing viewer/conversion workflow after selected-entry verification |
@@ -80,23 +78,20 @@ MP4 export uses browser-provided H.264 encoding in a secure context. It exports
 uses lossy video compression. Odd dimensions receive white padding to even
 dimensions, without cropping or stretching.
 
-**Convert video** accepts supported MP4/H.264 and WebM/VP9 profile 0 files:
-**8-bit SDR opaque video only; audio is ignored**. Choose a trim interval, an
-available FPS/resolution preset and GIF, Animated WebP or APNG output. No upscaling
-is applied. Output is limited to 150 sampled frames, a 30-second selected interval
-and a 720-pixel long side, with additional workload limits below. Repeated equal
-frames may be merged, so output frame count can differ from the sampling plan.
+**Convert video** accepts MP4/H.264, WebM/VP9 profile 0 and compatible
+MP4/HEVC (H.265) files. Video must be opaque, 8-bit SDR. Audio is ignored.
+Choose the interval, an FPS and size preset, and GIF, Animated WebP or APNG.
+Preview the result before downloading. Output is never upscaled and is
+limited to 150 samples, 30 seconds and a 720-pixel long side. Additional
+workload limits apply. Identical WebP frames may merge.
 
-**Development branch only · HEVC/H.265 input.** The published v0.3.0 site
-supports the H.264 and VP9 inputs above. This branch also accepts some HEVC
-MP4 files (`hvc1` or `hev1`, Main, 8-bit 4:2:0, opaque SDR) for the same
-three animated outputs. AniView tries WebCodecs first. If it cannot start
-decoding or returns no frames, some files with one video track qualify for a
-fallback. AniView then uses the browser's HTML video element and checks
-frame timestamps and Canvas pixels.
-Support depends on the file, browser, device and processing limits. A playable
-video may still fail conversion. The file stays local. See the
-[HEVC validation summary](docs/milestones/hevc-native-input.md).
+**HEVC compatibility.** Only Main profile, 8-bit 4:2:0 SDR in MP4
+(`hvc1` or `hev1`) is eligible. AniView tries WebCodecs first. If the
+configuration is unsupported, certain startup checks fail or no frames
+arrive, a file with one video track may qualify for automatic fallback
+to the browser's HTML video element. Keep the page in the foreground.
+Fallback requires accurate frame callbacks and readable Canvas pixels.
+A video that plays on your device can still fail conversion.
 
 Cancel releases the active job and permits another attempt. Lists, selected files
 and generated results are temporary memory state: a full page reload returns to
@@ -131,14 +126,12 @@ and output encoding support are detected separately; API presence alone does not
 guarantee a particular file is supported. Unsupported capabilities receive a
 compatibility message.
 
-The V0.3 release candidate passed desktop automated/browser checks and the
-assigned real Android Edge and Quark Creator/archive/lifecycle workflows.
-Both browsers' Home diagnostics reported balanced ownership and zero applicable
-active-resource/cleanup-error counters. Earlier viewer checks also covered
-Chrome, QQ and Xiaomi browsers; they do not establish complete V0.3 conversion
-coverage in those browsers. See the [RC audit](docs/milestones/milestone-m10e-v0.3-stability-rc-audit.md)
-and [Android record](docs/milestones/milestone-m10e-android-rc-validation.md).
-Application counters do not measure all browser/native/GPU memory.
+On the tested Android device, Edge converted HEVC through WebCodecs
+and Quark used HTML video fallback. The tested Windows Edge setup could
+not decode the HEVC sample. Other files, devices and browser versions
+can behave differently. See the [HEVC test record](docs/milestones/hevc-native-input.md)
+and the [earlier Android RC checks](docs/milestones/milestone-m10e-android-rc-validation.md).
+Application counters do not measure all browser, native or GPU memory.
 
 ## Processing limits
 
@@ -158,7 +151,7 @@ RAR/7z use an initial 16 MiB WASM linear memory with a compiled 64 MiB maximum;
 this bounds that linear memory, not the whole browser tab. Header/dictionary
 preflight is incomplete for some inputs; hard runtime bounds remain the fallback.
 Viewer/archive details remain in the [viewer limit reference](docs/releases/v0.1.0-limits.md);
-conversion limits are recorded in the V0.2 milestone audits.
+the [video source model](src/video-source/model.ts) defines video input limits.
 
 ## Development
 
@@ -169,7 +162,8 @@ npm ci
 npm run dev
 ```
 
-Open the Vite URL, normally `http://localhost:5173/AniView/`.
+Open the Vite URL, normally `http://localhost:5173/AniView/`. Keep the
+development server on loopback. Never expose it over a network or tunnel.
 
 ```sh
 npm run lint
@@ -206,7 +200,7 @@ React DOM and unmodified **Mediabunny 1.65.0 (MPL-2.0)**. See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md),
 [retained license texts](third_party/licenses/) and the
 [deployed notice collection](https://zzh-0427.github.io/AniView/third-party-notices.txt).
-Corresponding MPL source is linked there. Browser/OS H.264 codec availability
+Corresponding MPL source is linked there. Browser/OS H.264 or HEVC codec availability
 does not constitute a patent license grant from AniView.
 The bounded SevenZip component uses 7-Zip 26.05 with selected 26.06 RAR3/InBuffer
 security fixes and RAR4 raw-filename validation, built with Emscripten 6.0.13.

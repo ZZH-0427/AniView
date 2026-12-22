@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+
+- Convert compatible HEVC MP4 video to GIF, Animated WebP or APNG using
+  browser decoding. See the [compatibility limits](docs/releases/v0.4.0-release-notes.md).
+
+## 0.3.0
+
+- Added direct Animated WebP and APNG creation, password-protected ZIP
+  and bounded RAR/7z browsing. See the [release notes](docs/releases/v0.3.0-release-notes.md).
+
+The entries below preserve their original wording. The
+[v0.2.0 release](https://github.com/ZZH-0427/AniView/releases/tag/v0.2.0)
+followed the preparation entry.
+
 ## 0.2.0 - Prepared, not yet released
 
 - Create GIF from static JPEG/PNG/WebP images; reorder, set timing/loops,

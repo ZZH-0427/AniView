@@ -5,33 +5,36 @@ retain their dated conclusions: an older `NOT STARTED`, `BLOCKED` or `PENDING`
 checkpoint does not override a later closeout. Historical plans and failed runs
 are retained as evidence, not rewritten into current status.
 
-V0.3 is not released. M10E Stability & Release Candidate Audit is now
-**RC-READY / PASSED / CLOSED**, with its native security gate resolved and new
-user-confirmed Edge/Quark functional and Home cleanup acceptance. Final accepted
-RC source is 733df1984919e318348a88c512d68743990bdca6. M10F is ready for a separately
-authorized release task but remains NOT STARTED. This index grants no release,
-version bump, main merge, tag or deployment approval.
-
 ## CURRENT
+
+- [V0.4.0 release notes](releases/v0.4.0-release-notes.md) and
+  [release preparation](releases/v0.4.0-release-preparation.md) describe the
+  feature set and the checks required before publishing.
+- [HEVC input and Android evidence](milestones/hevc-native-input.md) records
+  the development and validation builds. Release status in that document
+  is historical. See [GitHub Releases](https://github.com/ZZH-0427/AniView/releases)
+  for published versions.
+
+### Inherited architecture and V0.3 evidence
 
 - [M10E stability/RC audit](milestones/milestone-m10e-v0.3-stability-rc-audit.md),
   [security/license gate](research/m10e-v0.3-security-license-audit.md),
   [final RC asset manifest](research/m10e-android-rc-asset-manifest.json), and
-  [Android record](milestones/milestone-m10e-android-rc-validation.md): current
+  [Android record](milestones/milestone-m10e-android-rc-validation.md) cover the V0.3
   audit closeout and separation of automated/desktop evidence from user-confirmed
   phone results. The older manifests and then-PENDING preparation snapshot remain
   linked in those records for history.
 - [M10E-S2 native security resolution](milestones/milestone-m10e-s2-native-security-backport.md)
   and [independent Linux 20/20 evidence](research/m10e-s2-linux-harness-evidence.json):
   scoped security gate closure, separate from direct testing of the shipped WASM.
-- [V0.3 scope freeze](releases/v0.3-scope-freeze.md): current capability boundary,
+- [V0.3 scope freeze](releases/v0.3-scope-freeze.md) records the V0.3 scope,
   deferred enhancements and source-checked limits.
 - [M10D scope freeze and pre-RC cleanup](milestones/milestone-m10d-v0.3-scope-freeze-pre-rc-cleanup.md):
   changes, validation and handoff state for this cleanup.
 - [Project plan](../PLAN.md) and [development rules](../AGENTS.md): architectural
   invariants and working rules; later explicitly approved milestone scope extends
   the original V0.1 roadmap.
-- Architecture decisions still used by V0.3:
+- Architecture carried forward from V0.3 includes
   [canonical-RGBA multi-format Creator](research/v0.3-animation-creator-architecture-audit.md),
   [password ZIP](research/v0.3-password-zip-feasibility-audit.md), and the
   [final RAR/7z product architecture](milestones/milestone-m10c3-rar-7z-productization.md).
@@ -94,6 +97,9 @@ for the resulting behavior and acceptance.
 
 ## RELEASE ARCHIVE
 
+- V0.3.0 [release notes](releases/v0.3.0-release-notes.md),
+  [preparation](releases/v0.3.0-release-preparation.md) and
+  [GitHub Release](https://github.com/ZZH-0427/AniView/releases/tag/v0.3.0).
 - V0.1: [release record](releases/v0.1.0.md),
   [QA](releases/v0.1.0-qa.md), [limits](releases/v0.1.0-limits.md) and
   [dated licensing audit](releases/licensing-audit.md).
